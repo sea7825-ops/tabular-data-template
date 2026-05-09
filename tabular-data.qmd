@@ -1,63 +1,208 @@
 ---
 title: "Module 1: Tabular Data"
 subtitle: "Working with larger-than-RAM data using duckdbfs"
-author: "ESPM 288"
-format: html
+author: "Qingrong(Serena) Li"
+format:
+  pdf:
+    documentclass: article
+    fontsize: 11pt
+    geometry: margin=1in
+    colorlinks: true
+    linkcolor: blue
+    urlcolor: blue
+    toc: true
+    toc-depth: 2
+    number-sections: false
+  html:
+    embed-resources: true
+    css: custom-style.css
+    code-fold: true
+    df-print: paged
 ---
 
-## Introduction
-
-In this module, we will explore high-performance workflows for tabular data. We will use `duckdbfs` to work with datasets that are larger than available RAM by leveraging DuckDB's streaming and remote file access capabilities.
-
-## Case Study: Global Supply Chains
-
-We will be working with [EXIOBASE 3.8.1](https://source.coop/youssef-harby/exiobase-3), a global Multi-Regional Input-Output (MRIO) database. This dataset tracks economic transactions between sectors and regions, along with their environmental impacts (emissions, resource use, etc.).
-
-**Data description:**
-- **Coverage**: 44 countries + 5 rest-of-world regions.
-- **Timeframe**: 1995–2022.
-- **Content**: Economic transactions (Z matrix), final demand (Y matrix), and environmental stressors (F matrix).
-- **Format**: Cloud-optimized Parquet, partitioned by year and matrix type.
-
-## Setup
-
-```{r}
-library(duckdbfs)
-library(dplyr)
-
+```{css, echo=FALSE, eval=knitr::is_html_output()}
+body {
+  background-color: #FFB6C1 !important;
+  font-family: 'Comic Sans MS', 'Comic Sans', cursive !important;
+}
+h1, .title {
+  color: #FF1493 !important;
+  font-family: 'Comic Sans MS', 'Comic Sans', cursive !important;
+}
+h2 {
+  color: #FF69B4 !important;
+  font-family: 'Comic Sans MS', 'Comic Sans', cursive !important;
+}
+h3 {
+  color: #9370DB !important;
+  font-family: 'Comic Sans MS', 'Comic Sans', cursive !important;
+}
+.subtitle {
+  color: #FF6347 !important;
+  font-family: 'Comic Sans MS', 'Comic Sans', cursive !important;
+}
+install.packages("quarto")
 ```
 
-## Exercise 1: connecting to remote data
-
-We can open the entire dataset without downloading it using `open_dataset()`. The data is hosted on Source Cooperative. The `**` pattern allows recursive scanning of the partitioned parquet files.
-
 ```{r}
-# Remote S3 path to EXIOBASE 3 (Source Cooperative)
+#| include: false
+library(duckdbfs)
+library(dplyr)
+library(ggplot2)
+library(knitr)
+```
 
+## Exercise 1: Connecting to Remote Data
+```{r}
 duckdbfs::duckdb_secrets(
     key = "",
     secret = "",
     endpoint = "s3.amazonaws.com",
-    region = "us-west-2"
+    region = "us-west-2",
+    url_style = "path"
 )
+
 s3_url <- "s3://us-west-2.opendata.source.coop/youssef-harby/exiobase-3/4588235/parquet/**"
-
-# Open the dataset lazily
 exio <- open_dataset(s3_url)
-
-# View the schema (column names and types) without reading data
 glimpse(exio)
 ```
 
 ## Exercise 2: Efficient Filtering
 
-The dataset is large. We should filter *before* collecting any data into R.
-
 ```{r}
 exio |>
     filter(year == 2022, region == "US") |>
-    head() |> # view the first 6 rows
+    head() |>
     collect()
 ```
 
-> **Task**: Construct a query to find the top 5 sectors in the US by CO2 emissions in 2022. Remember to check the column names in `exio` to find the appropriate emissions flow.
+## Exercise 3: Top 5 CO2 Emitting Regions
+
+```{r}
+#| output: false
+co2 <- exio |>
+  filter(matrix == "F_satellite") |>
+  filter(grepl("CO2|carbon dioxide", stressor, ignore.case = TRUE))
+```
+
+```{r}
+top_co2_regions <- co2 |>
+    group_by(region) |>
+    summarise(total_co2 = sum(value, na.rm = TRUE)) |>
+    arrange(desc(total_co2)) |>
+    head(5) |>
+    collect()
+
+knitr::kable(top_co2_regions,
+             format.args = list(big.mark = ","),
+             caption = "Top 5 Regions by Total CO2 Emissions")
+```
+
+## Exercise 4: CO2 Emissions Over Time for Top Regions
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+top_regions <- top_co2_regions$region
+
+co2_by_year <- co2 |>
+  filter(region %in% top_regions) |>
+  group_by(region, year) |>
+  summarise(total_co2 = sum(value, na.rm = TRUE), .groups = "drop") |>
+  collect()
+
+ggplot(co2_by_year, aes(x = year, y = total_co2, color = region)) +
+  geom_line(linewidth = 1) +
+  geom_point() +
+  labs(
+    title = "CO2 Emissions Over Time for Top 5 Regions",
+    x = "Year",
+    y = "Total CO2 Emissions",
+    color = "Region"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    legend.text = element_text(size = 9)
+  ) +
+  guides(color = guide_legend(nrow = 1))
+```
+
+## Exercise 5: Top 5 US Sectors by CO2 in 2022
+
+```{r}
+top_us_sectors_2022 <- co2 |>
+  filter(region == "US", year == 2022) |>
+  group_by(sector) |>
+  summarise(total_co2 = sum(value, na.rm = TRUE)) |>
+  arrange(desc(total_co2)) |>
+  head(5) |>
+  collect()
+
+knitr::kable(top_us_sectors_2022,
+             format.args = list(big.mark = ","),
+             caption = "Top 5 US Sectors by CO2 Emissions in 2022")
+```
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+top_sectors <- top_us_sectors_2022$sector
+
+us_sectors_by_year <- co2 |>
+  filter(region == "US") |>
+  filter(sector %in% top_sectors) |>
+  group_by(sector, year) |>
+  summarise(total_co2 = sum(value, na.rm = TRUE), .groups = "drop") |>
+  collect()
+
+ggplot(us_sectors_by_year, aes(x = year, y = total_co2, color = sector)) +
+  geom_line(linewidth = 1) +
+  geom_point() +
+  labs(
+    title = "CO2 Emissions Over Time for Top 5 US Sectors (by 2022 emissions)",
+    x = "Year",
+    y = "Total CO2 Emissions",
+    color = "Sector"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    legend.text = element_text(size = 8)
+  ) +
+  guides(color = guide_legend(nrow = 2))
+```
+
+## Exercise 6: Top 5 Global Sectors by Total CO2 Emissions
+
+```{r}
+top_global_sectors <- co2 |>
+    group_by(sector) |>
+    summarise(total_co2 = sum(value, na.rm = TRUE), .groups = "drop") |>
+    arrange(desc(total_co2)) |>
+    head(5) |>
+    collect()
+
+knitr::kable(top_global_sectors,
+             format.args = list(big.mark = ","),
+             caption = "Top 5 Global Sectors by Total CO2 Emissions")
+```
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+ggplot(top_global_sectors, aes(x = reorder(sector, -total_co2), y = total_co2, fill = sector)) +
+  geom_col() +
+  labs(
+    title = "Top 5 Global Sectors by Total CO2 Emissions",
+    x = "Sector",
+    y = "Total CO2 Emissions"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 9),
+    legend.position = "none",
+    plot.margin = margin(10, 10, 20, 10)
+  ) +
+  scale_y_continuous(labels = scales::comma)
+```
